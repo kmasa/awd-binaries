@@ -1,4 +1,4 @@
-# Herdr 0.9.5-fork.8cc5d76e (Linux x86-64)
+# Herdr fork (Linux x86-64)
 
 Unofficial build for awd on Ubuntu 24.04 / WSL2. Not an official Herdr release.
 

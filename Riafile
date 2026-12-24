@@ -5,21 +5,21 @@ require 'open3'
 herdr = File.expand_path('../herdr')
 history = 'herdr-fork-history'
 archive = 'herdr-fork-linux-x86_64.xz'
-base = '0.9.5-fork.8cc5d76e'
+dir = 'herdr-fork'
 
 source_version = lambda do
   abort '先に herdr の変更を commit してください' unless `git -C ../herdr status --porcelain`.empty? && $?.success?
-  revision = `git -C ../herdr rev-parse HEAD`.strip
-  abort 'herdr の HEAD を取得できません' unless $?.success?
+  revision = `git -C ../herdr log -1 --format=%H -- . ':(exclude)extensions'`.strip
+  abort 'herdr の HEAD を取得できません' unless $?.success? && !revision.empty?
   ["0.9.5-fork.#{revision[0, 8]}", revision]
 end
 
 cmd 'build herdr' do # Linux x86_64 用の fork とライセンスをまとめる
   version, revision = source_version.call
-  dir = "herdr-#{version}"
   abort '依存ライセンス一覧の更新が必要です' unless system('git', '-C', herdr, 'diff', '--quiet', '8cc5d76e', 'HEAD', '--', 'Cargo.lock', 'vendor')
   target = File.expand_path(ENV.fetch('CARGO_TARGET_DIR', '/tmp/herdr-target'))
   env = { 'CARGO_TARGET_DIR' => target, 'HERDR_BUILD_CHANNEL' => 'fork', 'HERDR_BUILD_ID' => revision[0, 8] }
+  env['ZIG'] = 'python-zig' if !ENV['ZIG'] && !system('command -v zig >/dev/null')
   Dir.chdir(herdr) { sh 'cargo', 'build', '--locked', '--release', '--bin', 'herdr', env: env }
   bin = "#{target}/release/herdr"
   abort 'ビルド版が一致しません' unless Open3.capture2(bin, '--version').first.strip == "herdr #{version}"
@@ -27,13 +27,12 @@ cmd 'build herdr' do # Linux x86_64 用の fork とライセンスをまとめ�
   FileUtils.mkdir_p(dir)
   FileUtils.cp("#{herdr}/LICENSE", dir)
   sh 'bash', '-euo', 'pipefail', '-c', 'strip -o "$2.tmp" "$1"; xz -c "$2.tmp" > "$2"; rm "$2.tmp"', 'pack', bin, "#{dir}/#{archive}"
-  File.write("#{dir}/SHA256SUMS", "#{Digest::SHA256.file("#{dir}/#{archive}")}  #{archive}\n")
-  notices = File.read("herdr-#{base}/THIRD-PARTY-LICENSES.txt")
-  File.write("#{dir}/THIRD-PARTY-LICENSES.txt", notices.sub(base, version))
-  readme = File.read("herdr-#{base}/README.md").split("\n    scripts/pi-history.py", 2).first
-  files = `git -C ../herdr diff --name-only 2ecf19a9 HEAD`
+  readme = File.read("#{dir}/README.md").split("\n    ", 2).first
+  files = `git -C ../herdr diff --name-only 2ecf19a9 #{revision}`
   abort '変更ファイルを取得できません' unless $?.success?
-  File.write("#{dir}/README.md", readme.sub(base, version).sub(/Local fork commit `\h+`/, "Local fork commit `#{revision}`") + "\n" + files.gsub(/^/, '    '))
+  File.write("#{dir}/README.md", readme.sub(/Local fork commit `\h+`/, "Local fork commit `#{revision}`") + "\n" + files.gsub(/^/, '    '))
+  File.write("#{dir}/VERSION", "#{version}\n")
+  File.write("#{dir}/SHA256SUMS", "#{Digest::SHA256.file("#{dir}/#{archive}")}  #{archive}\n")
 end
 
 cmd 'build herdr-fork-history' do # Pi 拡張を配布用にコピー
@@ -43,26 +42,33 @@ cmd 'build herdr-fork-history' do # Pi 拡張を配布用にコピー
   File.write("#{history}/SHA256SUMS", "#{Digest::SHA256.file("#{history}/dist.ts")}  dist.ts\n")
 end
 
-cmd 'release' do # 配布物を origin に push してから隣の waw の取得指定を更新
+cmd 'release', opt: '[--no-build]' do |no_build| # 必要な配布物だけビルドし、main に公開
   version, = source_version.call
   abort 'main で実行してください' unless `git branch --show-current`.strip == 'main'
-  dir = "herdr-#{version}"
-  installer = '../waw/src/awd/herdr/Riafile'
-  config = File.read(installer)
-  [dir, history].each { |path| Dir.chdir(path) { sh 'sha256sum', '-c', 'SHA256SUMS' } }
-  abort '拡張を再ビルドしてください' unless FileUtils.compare_file("#{history}/dist.ts", "#{herdr}/extensions/#{history}/dist.ts")
-  sha = Digest::SHA256.file("#{dir}/#{archive}").hexdigest
-  ext_sha = Digest::SHA256.file("#{history}/dist.ts").hexdigest
-  { 'version' => version, 'sha' => sha, 'history_sha' => ext_sha }.each do |key, value|
-    abort "#{key} の指定がありません" unless config.sub!(/^    #{key}=.*$/, "    #{key}=#{value}")
+  packages = {
+    dir => ['herdr', [archive, 'LICENSE', 'README.md', 'THIRD-PARTY-LICENSES.txt']],
+    history => [history, ['dist.ts', 'LICENSE']]
+  }
+  packages.each do |path, (name, files)|
+    sums = "#{path}/SHA256SUMS"
+    stale = files.any? { |file| !File.file?("#{path}/#{file}") }
+    if path == dir
+      stale ||= !File.file?("#{dir}/VERSION") || File.read("#{dir}/VERSION").strip != version
+    else
+      stale ||= !FileUtils.compare_file("#{history}/dist.ts", "#{herdr}/extensions/#{history}/dist.ts")
+      stale ||= !FileUtils.compare_file("#{history}/LICENSE", "#{herdr}/LICENSE")
+    end
+    sums.build?(rebuild: stale) do
+      abort "配布物が不足または古いです: ria build #{name}" if no_build
+      '.'.ria("build #{name}")
+    end
+    files.each { |file| abort "配布物がありません: #{path}/#{file}" unless File.file?("#{path}/#{file}") }
+    Dir.chdir(path) { sh 'sha256sum', '--quiet', '-c', 'SHA256SUMS' }
   end
-  abort 'revision の指定がありません' unless config.match?(/^    revision=/)
-  sh 'git', 'add', '--', dir, history
-  unless system('git', 'diff', '--cached', '--quiet', '--', dir, history)
+  unless `git status --porcelain -- #{dir} #{history}`.empty?
+    sh 'git', 'add', '--', dir, history
     sh 'git', 'commit', '-m', "build: package herdr #{version} and Pi history", '--', dir, history
   end
-  sh 'git', 'push', 'origin', 'main'
-  config.sub!(/^    revision=.*$/, "    revision=#{`git rev-parse HEAD`.strip}")
-  File.write(installer, config)
-  puts "#{installer} を更新しました。waw 側で確認・commit・push してください。"
+  revision = `git log -1 --format=%H -- #{dir} #{history}`.strip
+  sh 'git', 'push', 'origin', 'main' if `git branch -r --contains #{revision} --list origin/main`.empty?
 end

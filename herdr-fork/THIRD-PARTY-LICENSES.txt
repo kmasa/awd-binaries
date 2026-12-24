@@ -1,4 +1,4 @@
-Third-party notices for herdr 0.9.5-fork.8cc5d76e
+Third-party notices for herdr 0.9.5 fork
 Identical license texts are grouped below the applicable components.
 
 ========================================================================
