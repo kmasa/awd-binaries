@@ -5,7 +5,7 @@ Unofficial build for awd on Ubuntu 24.04 / WSL2. Not an official Herdr release.
 - Based on [Herdr v0.9.5](https://github.com/herdrdev/herdr/tree/v0.9.5)
   (`2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01`), licensed under the
   [Apache License 2.0](LICENSE).
-- Local fork commit `8cc5d76ee60637ccd54d2abac741bdf0ba31f6a2`.
+- Local fork commit `da0763885abf0247e2fdd4c59c6d6076eab8055b`.
   Adds a History section to the sidebar and a Python helper to list and
   resume local Pi sessions in a new tab. The helper reads session files
   under `~/.pi/agent/sessions`. Requires `python3` and `pi` on PATH.
@@ -21,6 +21,7 @@ Verify it with `sha256sum -c SHA256SUMS` in this directory.
 
 Files added or modified relative to Herdr v0.9.5:
 
+    extensions/herdr-fork-history/dist.ts
     scripts/pi-history.py
     src/client/mod.rs
     src/client/shell.rs
